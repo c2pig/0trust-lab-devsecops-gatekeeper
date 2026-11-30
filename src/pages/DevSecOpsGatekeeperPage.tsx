@@ -26,6 +26,7 @@ import {
   getGlobalStatusLabel
 } from '../engine/devsecopsSelectors';
 import { RoleSeatItem, RoleSwitcherBar } from '../components/RoleSwitcherBar';
+import { ScannerDag, type ScannerDagProps } from '../components/ScannerDag';
 import { XRayDecodedProofSection, XRayTelemetryDrawer } from '../components/XRayTelemetryDrawer';
 import { ObservabilitySpan } from '../types';
 
@@ -87,9 +88,35 @@ export function DevSecOpsGatekeeperPage({ onBack }: DevSecOpsGatekeeperPageProps
     Partial<Record<PrPresetId, EvaluatePrResponse>>
   >({});
   const [evaluatingPr, setEvaluatingPr] = useState<PrPresetId | null>(null);
+  const [githubRun, setGithubRun] = useState<ScannerDagProps['githubRun']>(null);
+  const [refreshingRun, setRefreshingRun] = useState(false);
   const [spans, setSpans] = useState<ObservabilitySpan[]>([]);
 
   const tourLaunchedRef = useRef<boolean>(false);
+
+  const refreshGithubRun = useCallback(async () => {
+    const loc = globalThis.location;
+    if (loc && (loc.hostname === 'localhost' || loc.hostname === '127.0.0.1') && (loc.port === '5178' || loc.port === '4178')) {
+      return;
+    }
+    setRefreshingRun(true);
+    try {
+      const res = await fetch('/api/devsecops-gatekeeper/pipeline-runs');
+      const ct = res.headers.get('Content-Type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const json = (await res.json()) as { githubRun?: ScannerDagProps['githubRun'] };
+        if (json.githubRun) setGithubRun(json.githubRun);
+      }
+    } catch {
+      // Graceful fallback
+    } finally {
+      setRefreshingRun(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshGithubRun();
+  }, [refreshGithubRun]);
 
   const recordSpan = useCallback((span: ObservabilitySpan) => {
     setSpans((prev) => [span, ...prev].slice(0, 40));
@@ -589,6 +616,14 @@ export function DevSecOpsGatekeeperPage({ onBack }: DevSecOpsGatekeeperPageProps
                       commit {activePreset.commitSha.slice(0, 12)}
                     </span>
                   </div>
+
+                  <ScannerDag
+                    evaluation={activeEval ?? null}
+                    evaluating={evaluatingPr === activePreset.id}
+                    githubRun={githubRun}
+                    refreshingRun={refreshingRun}
+                    onRefreshRun={() => void refreshGithubRun()}
+                  />
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                     <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-secondary)' }}>
