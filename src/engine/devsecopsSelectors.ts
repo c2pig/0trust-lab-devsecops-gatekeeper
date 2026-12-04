@@ -54,7 +54,7 @@ export function buildDevSecOpsSeats(params: {
     {
       id: 'developer',
       name: 'Jordan Lee',
-      roleLabel: 'Developer',
+      roleLabel: 'Release Engineer',
       appLabel: 'Git Pull Requests & CI',
       avatarInitials: 'JL',
       badge: devNeedsAction
@@ -68,7 +68,7 @@ export function buildDevSecOpsSeats(params: {
     {
       id: 'appsec-gate',
       name: 'Sora Takahashi',
-      roleLabel: 'AppSec',
+      roleLabel: 'AppSec Gatekeeper',
       appLabel: 'Policy Gate & Release Approval',
       avatarInitials: 'ST',
       badge: appSecNeedsAction

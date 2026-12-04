@@ -11,12 +11,14 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "build": "npm run typecheck && vite build && npm run build:server",
     "build:server": "esbuild server/index.ts --bundle --platform=node --target=node22 --format=esm --packages=external --outfile=dist-server/index.mjs",
+    "build:policy": "opa build -t wasm -e zerotrust/admission/result policies/gatekeeper.rego -o /tmp/gatekeeper-bundle.tar.gz && tar -xzf /tmp/gatekeeper-bundle.tar.gz -C policies /policy.wasm && mv policies/policy.wasm policies/gatekeeper.wasm && chmod 644 policies/gatekeeper.wasm && rm -f /tmp/gatekeeper-bundle.tar.gz",
     "test": "tsx --test tests/*.test.ts",
     "preview": "vite preview --host 0.0.0.0 --port 4179"
   },
   "dependencies": {
     "@google-cloud/firestore": "^9.4.1",
     "@hono/node-server": "^2.1.11",
+    "@open-policy-agent/opa-wasm": "^1.10.0",
     "driver.js": "^1.14.0",
     "hono": "^4.13.21",
     "lucide-react": "^0.460.0",

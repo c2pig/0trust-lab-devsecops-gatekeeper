@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Compass, Download, GitPullRequest, RotateCcw, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Compass, Download, GitPullRequest, LayoutGrid, RotateCcw, ShieldCheck } from 'lucide-react';
 import { driver } from 'driver.js';
 import 'driver.js/dist/driver.css';
 import {
@@ -32,6 +32,7 @@ import { ObservabilitySpan } from '../types';
 
 export interface DevSecOpsGatekeeperPageProps {
   onBack: () => void;
+  onOpenLabFlow?: () => void;
 }
 
 const PR_ORDER: PrPresetId[] = [
@@ -74,7 +75,7 @@ const CLAUSE_ROWS: Array<{
   }
 ];
 
-export function DevSecOpsGatekeeperPage({ onBack }: DevSecOpsGatekeeperPageProps) {
+export function DevSecOpsGatekeeperPage({ onBack, onOpenLabFlow }: DevSecOpsGatekeeperPageProps) {
   const [sessionId, setSessionId] = useState<string>(() => createSessionId());
   const sessionIdRef = useRef<string>(sessionId);
   sessionIdRef.current = sessionId;
@@ -88,6 +89,7 @@ export function DevSecOpsGatekeeperPage({ onBack }: DevSecOpsGatekeeperPageProps
     Partial<Record<PrPresetId, EvaluatePrResponse>>
   >({});
   const [evaluatingPr, setEvaluatingPr] = useState<PrPresetId | null>(null);
+  const [tamperAttestation, setTamperAttestation] = useState(false);
   const [githubRun, setGithubRun] = useState<ScannerDagProps['githubRun']>(null);
   const [refreshingRun, setRefreshingRun] = useState(false);
   const [spans, setSpans] = useState<ObservabilitySpan[]>([]);
@@ -197,6 +199,7 @@ export function DevSecOpsGatekeeperPage({ onBack }: DevSecOpsGatekeeperPageProps
     setState({ ...freshState, selected_preset: 'CLEAN_PR' });
     setPrEvaluations({});
     setEvaluatingPr(null);
+    setTamperAttestation(false);
     setSpans([
       createSpan({
         sessionId: freshSid,
@@ -234,7 +237,8 @@ export function DevSecOpsGatekeeperPage({ onBack }: DevSecOpsGatekeeperPageProps
     const { result, span } = await evaluatePrWithEdgeFallback({
       presetId: presetToRun,
       clauses: clausesToUse,
-      sessionId: currentSid
+      sessionId: currentSid,
+      tamperAttestation: presetToRun === 'CLEAN_PR' && tamperAttestation
     });
 
     if (sessionIdRef.current !== currentSid) return;
@@ -307,6 +311,30 @@ export function DevSecOpsGatekeeperPage({ onBack }: DevSecOpsGatekeeperPageProps
     const evalData = activeEval ?? state.last_evaluation;
     return [
       {
+        id: 'opa-rego-trace',
+        label: 'OPA/Rego WASM Admission Trace',
+        payload: evalData?.opa_trace ?? {
+          package: 'zerotrust.admission',
+          entrypoint: 'data.zerotrust.admission.result',
+          policy_clauses: state.policy_clauses,
+          allow: false
+        }
+      },
+      {
+        id: 'cosign-attestation',
+        label: 'ECDSA P-256 Cosign OIDC Verification',
+        payload: evalData
+          ? {
+              verification: evalData.cosign_verification,
+              attestation_bundle: evalData.cosign_attestation
+            }
+          : {
+              status: 'PENDING_VERIFICATION',
+              algorithm: 'ECDSA-P256-SHA256',
+              note: 'Requires clean scanner checks, 4/4 OPA admission rules, and valid ECDSA P-256 signature.'
+            }
+      },
+      {
         id: 'syft-sbom',
         label: 'Syft CycloneDX SBOM Snippet',
         payload: evalData?.syft_sbom ?? {
@@ -319,23 +347,6 @@ export function DevSecOpsGatekeeperPage({ onBack }: DevSecOpsGatekeeperPageProps
         id: 'scanner-findings',
         label: 'Scanner Findings (Gitleaks / Checkov / Actions)',
         payload: evalData?.findings ?? activePreset.findings
-      },
-      {
-        id: 'cosign-attestation',
-        label: 'Sigstore Cosign OIDC Attestation',
-        payload: evalData?.cosign_attestation ?? {
-          status: 'PENDING_ATTESTATION',
-          note: 'Requires clean scanner checks and 4/4 OPA admission rules.'
-        }
-      },
-      {
-        id: 'opa-rego-trace',
-        label: 'OPA/Rego Admission Evaluation Trace',
-        payload: evalData?.opa_trace ?? {
-          package: '0trust.admission',
-          policy_clauses: state.policy_clauses,
-          allow: false
-        }
       }
     ];
   }, [activeEval, state.last_evaluation, state.policy_clauses, activePreset]);
@@ -365,15 +376,16 @@ export function DevSecOpsGatekeeperPage({ onBack }: DevSecOpsGatekeeperPageProps
           style={{
             maxWidth: '1280px',
             margin: '0 auto',
-            padding: '0 16px',
-            height: '56px',
+            padding: '8px 16px',
+            minHeight: '56px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            gap: '12px'
+            gap: '12px',
+            flexWrap: 'wrap'
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0, flexWrap: 'wrap' }}>
             <button
               type="button"
               onClick={onBack}
@@ -408,7 +420,7 @@ export function DevSecOpsGatekeeperPage({ onBack }: DevSecOpsGatekeeperPageProps
             </span>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, flexWrap: 'wrap' }}>
             <RoleSwitcherBar
               seats={seats}
               activeSeatId={activeSeat}
@@ -418,6 +430,17 @@ export function DevSecOpsGatekeeperPage({ onBack }: DevSecOpsGatekeeperPageProps
             />
 
             <div id="tour-lab-controls" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              {onOpenLabFlow && (
+                <button
+                  type="button"
+                  onClick={onOpenLabFlow}
+                  className="btn btn-sm"
+                  style={{ fontSize: '13px' }}
+                >
+                  <LayoutGrid size={14} />
+                  <span>Lab Brief</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={startLabTour}
@@ -502,7 +525,7 @@ export function DevSecOpsGatekeeperPage({ onBack }: DevSecOpsGatekeeperPageProps
                   </span>
                 </div>
                 <span style={{ fontSize: '13.5px', color: '#e2e8f0' }}>
-                  Jordan Lee · Developer
+                  Jordan Lee · Release Engineer
                 </span>
               </div>
 
@@ -626,8 +649,38 @@ export function DevSecOpsGatekeeperPage({ onBack }: DevSecOpsGatekeeperPageProps
                   />
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                    <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-secondary)' }}>
-                      Changed Diff Preview
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '12px',
+                        flexWrap: 'wrap'
+                      }}
+                    >
+                      <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                        Changed Diff Preview
+                      </div>
+                      {activePreset.id === 'CLEAN_PR' && (
+                        <label
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            fontSize: '12.5px',
+                            color: tamperAttestation ? 'var(--accent-crimson-ink)' : 'var(--text-secondary)',
+                            fontWeight: tamperAttestation ? 600 : 500,
+                            cursor: 'pointer'
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={tamperAttestation}
+                            onChange={(e) => setTamperAttestation(e.target.checked)}
+                          />
+                          <span>Simulate Tampered SLSA Provenance (ECDSA P-256)</span>
+                        </label>
+                      )}
                     </div>
                     <pre
                       className="mono"
@@ -670,32 +723,62 @@ export function DevSecOpsGatekeeperPage({ onBack }: DevSecOpsGatekeeperPageProps
                         fontSize: '13.5px',
                         display: 'flex',
                         flexDirection: 'column',
-                        gap: '6px'
+                        gap: '8px'
                       }}
                     >
-                      <div>
-                        <strong>
-                          {activeEval.decision === 'ALLOW'
-                            ? 'CI Checks Passed & Keyless Cosign Attested (HTTP 200):'
-                            : 'CI Admission Gate Blocked (HTTP 403):'}
-                        </strong>{' '}
-                        {activeEval.message}
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                          flexWrap: 'wrap'
+                        }}
+                      >
+                        <div>
+                          <strong>
+                            {activeEval.decision === 'ALLOW'
+                              ? 'CI Checks Passed & Keyless Cosign Attested (HTTP 200):'
+                              : 'CI Admission Gate Blocked (HTTP 403):'}
+                          </strong>{' '}
+                          {activeEval.message}
+                        </div>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                          <span
+                            className={`badge mono ${
+                              activeEval.opa_trace.engine === 'live-opa' ? 'badge-blue' : 'badge-amber'
+                            }`}
+                            style={{ fontSize: '11px' }}
+                          >
+                            {activeEval.opa_trace.engine === 'live-opa'
+                              ? `live-opa · ${activeEval.opa_trace.evaluation_ms}ms`
+                              : `browser-fallback · ${activeEval.opa_trace.evaluation_ms}ms`}
+                          </span>
+                          <span
+                            className={`badge mono ${
+                              activeEval.cosign_verification.crypto_verified ? 'badge-emerald' : 'badge-crimson'
+                            }`}
+                            style={{ fontSize: '11px' }}
+                          >
+                            {activeEval.cosign_verification.algorithm} · {activeEval.cosign_verification.status}
+                          </span>
+                        </div>
                       </div>
-                      {activeEval.findings.map((finding) => (
-                        <div key={finding.id} style={{ fontSize: '13.5px' }}>
-                          • <strong>[{finding.scanner} · {finding.rule_id}]</strong> {finding.title} ({finding.file}:{finding.line})
+
+                      <div className="mono" style={{ fontSize: '12px', opacity: 0.9 }}>
+                        OPA Decision ID: {activeEval.opa_trace.decision_id} · Query: {activeEval.opa_trace.query}
+                      </div>
+
+                      {activeEval.opa_trace.violations.map((violation, idx) => (
+                        <div key={idx} className="mono" style={{ fontSize: '12.5px' }}>
+                          • {violation}
                         </div>
                       ))}
-                      {activeEval.unmet_clauses.length > 0 && (
-                        <div style={{ fontSize: '13.5px' }}>
-                          • <strong>Unmet OPA Policy Clauses:</strong>{' '}
-                          <code className="mono">{activeEval.unmet_clauses.join(', ')}</code>
-                        </div>
-                      )}
+
                       {activeEval.cosign_attestation && (
-                        <div className="mono" style={{ fontSize: '12.5px' }}>
-                          Rekor Log #{activeEval.cosign_attestation.rekor_log_index} ·{' '}
-                          {activeEval.cosign_attestation.artifact_digest_sha256.slice(0, 32)}…
+                        <div className="mono" style={{ fontSize: '12px' }}>
+                          Rekor Log #{activeEval.cosign_attestation.rekor_log_index} · Payload{' '}
+                          {activeEval.cosign_attestation.payload_sha256.slice(0, 28)}…
                         </div>
                       )}
                     </div>
@@ -751,7 +834,7 @@ export function DevSecOpsGatekeeperPage({ onBack }: DevSecOpsGatekeeperPageProps
                   </span>
                 </div>
                 <span style={{ fontSize: '13.5px', color: 'var(--text-secondary)', fontWeight: 600 }}>
-                  Sora Takahashi · AppSec
+                  Sora Takahashi · AppSec Gatekeeper
                 </span>
               </div>
 
@@ -943,7 +1026,7 @@ export function DevSecOpsGatekeeperPage({ onBack }: DevSecOpsGatekeeperPageProps
                 {/* Live Rego Policy Preview */}
                 <div>
                   <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '6px' }}>
-                    Active Policy (`policy/admission.rego`)
+                    Active Policy (<code className="mono">policies/gatekeeper.rego</code>)
                   </div>
                   <pre
                     className="mono"
