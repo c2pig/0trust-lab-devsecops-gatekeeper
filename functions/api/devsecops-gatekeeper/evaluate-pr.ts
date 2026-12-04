@@ -1,3 +1,10 @@
+import { evaluateOpaPolicy } from './opaEvaluator';
+import {
+  getDefaultCosignBundle,
+  verifyCosignAttestation,
+  type CosignBundleInput
+} from '../../../src/engine/attestationCrypto';
+
 export interface KVNamespace {
   get(key: string): Promise<string | null>;
   put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
@@ -27,12 +34,14 @@ interface EvaluatePrRequest {
   sessionId?: string;
   pr_preset?: string;
   policy_clauses?: Partial<PolicyClauses>;
+  cosign_bundle?: CosignBundleInput | null;
 }
 
 interface DevSecOpsKvRecord {
   session_id: string;
   last_preset: PrPresetId;
   last_decision: 'ALLOW' | 'DENY';
+  policy_clauses: PolicyClauses;
   evaluations_count: number;
   updated_at: string;
 }
@@ -110,6 +119,23 @@ const PRESET_METADATA: Record<
       purl: string;
       risk: 'CLEAN' | 'TYPOSQUAT_SUSPECT';
     }>;
+    githubActions: Array<{
+      uses: string;
+      ref: string;
+      file: string;
+      line: number;
+    }>;
+    detectedSecrets: Array<{
+      rule_id: string;
+      file: string;
+      line: number;
+    }>;
+    iacAcls: Array<{
+      resource: string;
+      acl: string;
+      file: string;
+      line: number;
+    }>;
   }
 > = {
   TYPOSQUAT_DEP: {
@@ -130,7 +156,12 @@ const PRESET_METADATA: Record<
     sbomComponents: [
       { name: 'cryptography', version: '43.0.1', purl: 'pkg:pypi/cryptography@43.0.1', risk: 'CLEAN' },
       { name: 'reqeusts-oauth', version: '1.3.1', purl: 'pkg:pypi/reqeusts-oauth@1.3.1', risk: 'TYPOSQUAT_SUSPECT' }
-    ]
+    ],
+    githubActions: [
+      { uses: 'actions/checkout', ref: '692973e3d937129bcbf40652eb9f2f61becf3332', file: '.github/workflows/release.yml', line: 13 }
+    ],
+    detectedSecrets: [],
+    iacAcls: []
   },
   LEAKED_SECRET: {
     prNumber: 'PR #419',
@@ -149,7 +180,14 @@ const PRESET_METADATA: Record<
     ],
     sbomComponents: [
       { name: '@aws-sdk/client-s3', version: '3.682.0', purl: 'pkg:npm/%40aws-sdk/client-s3@3.682.0', risk: 'CLEAN' }
-    ]
+    ],
+    githubActions: [
+      { uses: 'actions/checkout', ref: '692973e3d937129bcbf40652eb9f2f61becf3332', file: '.github/workflows/release.yml', line: 13 }
+    ],
+    detectedSecrets: [
+      { rule_id: 'aws-access-token', file: 'scripts/export_ledger.ts', line: 5 }
+    ],
+    iacAcls: []
   },
   UNPINNED_ACTION: {
     prNumber: 'PR #420',
@@ -168,7 +206,12 @@ const PRESET_METADATA: Record<
     ],
     sbomComponents: [
       { name: 'vite', version: '5.4.11', purl: 'pkg:npm/vite@5.4.11', risk: 'CLEAN' }
-    ]
+    ],
+    githubActions: [
+      { uses: 'actions/checkout', ref: 'main', file: '.github/workflows/release.yml', line: 13 }
+    ],
+    detectedSecrets: [],
+    iacAcls: []
   },
   PUBLIC_IAC_ACL: {
     prNumber: 'PR #421',
@@ -192,6 +235,13 @@ const PRESET_METADATA: Record<
         purl: 'pkg:golang/github.com/cloudflare/terraform-provider-cloudflare@5.1.0',
         risk: 'CLEAN'
       }
+    ],
+    githubActions: [
+      { uses: 'actions/checkout', ref: '692973e3d937129bcbf40652eb9f2f61becf3332', file: '.github/workflows/release.yml', line: 13 }
+    ],
+    detectedSecrets: [],
+    iacAcls: [
+      { resource: 'aws_s3_bucket_acl.artifacts', acl: 'public-read', file: 'infra/terraform/storage.tf', line: 8 }
     ]
   },
   CLEAN_PR: {
@@ -200,6 +250,13 @@ const PRESET_METADATA: Record<
     sbomComponents: [
       { name: 'requests-oauthlib', version: '2.0.0', purl: 'pkg:pypi/requests-oauthlib@2.0.0', risk: 'CLEAN' },
       { name: 'cryptography', version: '43.0.1', purl: 'pkg:pypi/cryptography@43.0.1', risk: 'CLEAN' }
+    ],
+    githubActions: [
+      { uses: 'actions/checkout', ref: '692973e3d937129bcbf40652eb9f2f61becf3332', file: '.github/workflows/release.yml', line: 13 }
+    ],
+    detectedSecrets: [],
+    iacAcls: [
+      { resource: 'aws_s3_bucket_acl.artifacts', acl: 'private', file: 'infra/terraform/storage.tf', line: 8 }
     ]
   }
 };
@@ -251,22 +308,32 @@ export async function onRequestPost(context: {
     block_public_acl: Boolean(body.policy_clauses?.block_public_acl)
   };
 
-  const unmetClauses: string[] = [];
-  if (!clauses.require_pinned_sha) unmetClauses.push('require_pinned_sha');
-  if (!clauses.block_secrets) unmetClauses.push('block_secrets');
-  if (!clauses.require_cosign_oidc) unmetClauses.push('require_cosign_oidc');
-  if (!clauses.block_public_acl) unmetClauses.push('block_public_acl');
-
   const meta = PRESET_METADATA[preset];
-  const denyReasons: string[] = [];
-  for (const f of meta.findings) {
-    denyReasons.push(`[${f.scanner}] ${f.rule_id}: ${f.title}`);
-  }
-  for (const c of unmetClauses) {
-    denyReasons.push(`[OPA_POLICY_GAP] Required clause ${c} is disabled (fail-closed).`);
-  }
 
-  const isAllowed = preset === 'CLEAN_PR' && unmetClauses.length === 0;
+  // 1. Real WebCrypto ECDSA P-256 verification over canonical SLSA/in-toto provenance
+  const bundleToVerify =
+    body.cosign_bundle !== undefined ? body.cosign_bundle : getDefaultCosignBundle(preset);
+  const cosignVerification = await verifyCosignAttestation(bundleToVerify);
+
+  // 2. Real OPA/Rego WASM policy evaluation (`policies/gatekeeper.wasm`)
+  const opaResult = await evaluateOpaPolicy({
+    pr_preset: preset,
+    policy_clauses: clauses,
+    github_actions: meta.githubActions,
+    detected_secrets: meta.detectedSecrets,
+    iac_acls: meta.iacAcls,
+    sbom_components: meta.sbomComponents.map((c) => ({
+      name: c.name,
+      version: c.version,
+      purl: c.purl
+    })),
+    cosign: {
+      crypto_verified: cosignVerification.crypto_verified,
+      reason: cosignVerification.reason
+    }
+  });
+
+  const isAllowed = opaResult.allow;
   const decision: 'ALLOW' | 'DENY' = isAllowed ? 'ALLOW' : 'DENY';
   const httpStatus: 200 | 403 = isAllowed ? 200 : 403;
   const timestamp = new Date().toISOString();
@@ -290,6 +357,7 @@ export async function onRequestPost(context: {
     session_id: sessionId,
     last_preset: preset,
     last_decision: decision,
+    policy_clauses: clauses,
     evaluations_count: prevCount + 1,
     updated_at: timestamp
   };
@@ -310,7 +378,7 @@ export async function onRequestPost(context: {
       pr_preset: preset,
       pr_number: meta.prNumber,
       policy_clauses: clauses,
-      unmet_clauses: unmetClauses,
+      unmet_clauses: opaResult.unmet_clauses,
       findings: meta.findings,
       syft_sbom: {
         bomFormat: 'CycloneDX',
@@ -319,32 +387,49 @@ export async function onRequestPost(context: {
         components: meta.sbomComponents
       },
       opa_trace: {
-        package: '0trust.admission',
-        entrypoint: 'data.0trust.admission.allow',
+        package: 'zerotrust.admission',
+        entrypoint: 'data.zerotrust.admission.result',
+        query: opaResult.query,
+        decision_id: opaResult.decision_id,
+        evaluation_ms: opaResult.evaluation_ms,
+        engine: opaResult.engine,
         allow: isAllowed,
-        deny_reasons: denyReasons,
+        violations: opaResult.violations,
+        deny_reasons: opaResult.violations,
         evaluated_at: timestamp
       },
-      cosign_attestation: isAllowed
-        ? {
-            mediaType: 'application/vnd.dev.sigstore.bundle+json;version=0.2',
-            verification_status: 'VERIFIED_KEYLESS_OIDC',
-            oidc_issuer: 'https://token.actions.githubusercontent.com',
-            subject_san:
-              'https://github.com/c2pig/0trust-lab-devsecops-gatekeeper/.github/workflows/deploy.yml@refs/heads/main',
-            rekor_log_index: 94827104,
-            artifact_digest_sha256: 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-            sbom_digest_sha256: 'sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4',
-            signed_at: timestamp
-          }
-        : null,
+      cosign_verification: {
+        crypto_verified: cosignVerification.crypto_verified,
+        algorithm: cosignVerification.algorithm,
+        status: cosignVerification.status,
+        reason: cosignVerification.reason,
+        payload_sha256: cosignVerification.payload_sha256
+      },
+      cosign_attestation:
+        isAllowed && cosignVerification.crypto_verified
+          ? {
+              mediaType: 'application/vnd.dev.sigstore.bundle+json;version=0.2',
+              verification_status: 'VERIFIED_KEYLESS_OIDC',
+              algorithm: 'ECDSA-P256-SHA256',
+              oidc_issuer: 'https://token.actions.githubusercontent.com',
+              subject_san:
+                'https://github.com/c2pig/0trust-lab-devsecops-gatekeeper/.github/workflows/deploy.yml@refs/heads/main',
+              rekor_log_index: 94827104,
+              artifact_digest_sha256: 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+              sbom_digest_sha256: 'sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4',
+              payload_sha256:
+                cosignVerification.payload_sha256 ??
+                'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+              signed_at: timestamp
+            }
+          : null,
       storage,
       kv_ttl_seconds: KV_TTL_SECONDS,
       session_id: sessionId,
       timestamp,
       message: isAllowed
-        ? `ALLOW: ${meta.prNumber} passed all scanners, OPA/Rego clauses (4/4), and keyless Cosign OIDC attestation.`
-        : `DENY (403): ${meta.prNumber} blocked by fail-closed OPA/Rego gate (${meta.findings.length} finding(s), ${unmetClauses.length} unmet policy clause(s)).`
+        ? `ALLOW: ${meta.prNumber} passed OPA/Rego WASM policy (${opaResult.evaluation_ms}ms) and ECDSA P-256 Cosign OIDC attestation.`
+        : `DENY (403): ${meta.prNumber} blocked by OPA/Rego WASM gate (${opaResult.violations.length} violation(s), ${opaResult.unmet_clauses.length} unmet clause(s)).`
     },
     httpStatus
   );

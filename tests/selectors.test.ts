@@ -32,12 +32,14 @@ describe('Lab 4 Selectors — devsecopsSelectors', () => {
     assert.equal(getGlobalStatusLabel(true, ALL_HARDENED_CLAUSES), 'Release Attested');
   });
 
-  it('builds seat badges for permissive, denied, and attested states', () => {
+  it('builds seat badges for permissive, denied, and attested states', async () => {
     const permissiveSeats = buildDevSecOpsSeats({
       clauses: INITIAL_PERMISSIVE_CLAUSES,
       deployedAttested: false,
       activeEval: null
     });
+    assert.equal(permissiveSeats[0]?.roleLabel, 'Release Engineer');
+    assert.equal(permissiveSeats[1]?.roleLabel, 'AppSec Gatekeeper');
     assert.equal(permissiveSeats[0]?.badge, null);
     assert.equal(
       permissiveSeats[1]?.badge?.text,
@@ -45,7 +47,7 @@ describe('Lab 4 Selectors — devsecopsSelectors', () => {
     );
     assert.equal(permissiveSeats[1]?.badge?.tone, 'amber');
 
-    const deniedEval = evaluatePrLocally('LEAKED_SECRET', ALL_HARDENED_CLAUSES, 'sel-sess');
+    const deniedEval = await evaluatePrLocally('LEAKED_SECRET', ALL_HARDENED_CLAUSES, 'sel-sess');
     const deniedSeats = buildDevSecOpsSeats({
       clauses: ALL_HARDENED_CLAUSES,
       deployedAttested: false,
@@ -58,7 +60,7 @@ describe('Lab 4 Selectors — devsecopsSelectors', () => {
     const attestedSeats = buildDevSecOpsSeats({
       clauses: ALL_HARDENED_CLAUSES,
       deployedAttested: true,
-      activeEval: evaluatePrLocally('CLEAN_PR', ALL_HARDENED_CLAUSES, 'sel-sess')
+      activeEval: await evaluatePrLocally('CLEAN_PR', ALL_HARDENED_CLAUSES, 'sel-sess')
     });
     assert.equal(attestedSeats[0]?.badge, null);
     assert.equal(attestedSeats[1]?.badge, null);

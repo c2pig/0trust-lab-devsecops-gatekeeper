@@ -7,6 +7,12 @@ import {
   PrPresetId
 } from '../contracts/devsecopsContract';
 import { ObservabilitySpan } from '../types';
+import {
+  createTamperedCosignBundle,
+  getDefaultCosignBundle,
+  verifyCosignAttestation,
+  type CosignBundleInput
+} from './attestationCrypto';
 
 function randomHex(byteCount: number): string {
   const bytes = new Uint8Array(byteCount);
@@ -84,11 +90,13 @@ export function createInitialLabState(sessionId: string): DevSecOpsLabState {
   };
 }
 
-export function evaluatePrLocally(
+export async function evaluatePrLocally(
   presetId: PrPresetId,
   clauses: PolicyClauses,
-  sessionId: string
-): EvaluatePrResponse {
+  sessionId: string,
+  cosignBundleOverride?: CosignBundleInput | null
+): Promise<EvaluatePrResponse> {
+  const started = performance.now();
   const preset = PR_PRESETS[presetId];
   const unmetClauses: string[] = [];
   if (!clauses.require_pinned_sha) unmetClauses.push('require_pinned_sha');
@@ -96,18 +104,30 @@ export function evaluatePrLocally(
   if (!clauses.require_cosign_oidc) unmetClauses.push('require_cosign_oidc');
   if (!clauses.block_public_acl) unmetClauses.push('block_public_acl');
 
-  const denyReasons: string[] = [];
-  for (const f of preset.findings) {
-    denyReasons.push(`[${f.scanner}] ${f.rule_id}: ${f.title}`);
-  }
-  for (const c of unmetClauses) {
-    denyReasons.push(`[OPA_POLICY_GAP] Required clause ${c} is disabled (fail-closed).`);
-  }
+  const bundleToVerify =
+    cosignBundleOverride !== undefined ? cosignBundleOverride : getDefaultCosignBundle(presetId);
+  const cosignVerification = await verifyCosignAttestation(bundleToVerify);
 
-  const isAllowed = presetId === 'CLEAN_PR' && unmetClauses.length === 0;
+  const violations: string[] = [];
+  for (const c of unmetClauses) {
+    violations.push(`[OPA_POLICY_GAP] Required clause ${c} is disabled (fail-closed).`);
+  }
+  for (const f of preset.findings) {
+    violations.push(`[${f.scanner}] ${f.rule_id}: ${f.title}`);
+  }
+  if (clauses.require_cosign_oidc && !cosignVerification.crypto_verified) {
+    violations.push(`[COSIGN_OIDC] COSIGN-SIG-001: ${cosignVerification.reason}`);
+  }
+  violations.sort();
+
+  const isAllowed =
+    preset.findings.length === 0 &&
+    unmetClauses.length === 0 &&
+    cosignVerification.crypto_verified;
   const decision: 'ALLOW' | 'DENY' = isAllowed ? 'ALLOW' : 'DENY';
   const httpStatus: 200 | 403 = isAllowed ? 200 : 403;
   const timestamp = new Date().toISOString();
+  const evaluationMs = Math.max(0.1, Number((performance.now() - started).toFixed(2)));
 
   return {
     decision,
@@ -115,7 +135,7 @@ export function evaluatePrLocally(
     pr_preset: presetId,
     pr_number: preset.prNumber,
     policy_clauses: { ...clauses },
-    unmet_clauses: unmetClauses,
+    unmet_clauses: unmetClauses.sort(),
     findings: preset.findings,
     syft_sbom: {
       bomFormat: 'CycloneDX',
@@ -124,44 +144,72 @@ export function evaluatePrLocally(
       components: preset.sbomComponents
     },
     opa_trace: {
-      package: '0trust.admission',
-      entrypoint: 'data.0trust.admission.allow',
+      package: 'zerotrust.admission',
+      entrypoint: 'data.zerotrust.admission.result',
+      query: 'data.zerotrust.admission.result',
+      decision_id: `fallback-${randomHex(6)}`,
+      evaluation_ms: evaluationMs,
+      engine: 'browser-fallback',
       allow: isAllowed,
-      deny_reasons: denyReasons,
+      violations,
+      deny_reasons: violations,
       evaluated_at: timestamp
     },
-    cosign_attestation: isAllowed
-      ? {
-          mediaType: 'application/vnd.dev.sigstore.bundle+json;version=0.2',
-          verification_status: 'VERIFIED_KEYLESS_OIDC',
-          oidc_issuer: 'https://token.actions.githubusercontent.com',
-          subject_san:
-            'https://github.com/c2pig/0trust-lab-devsecops-gatekeeper/.github/workflows/deploy.yml@refs/heads/main',
-          rekor_log_index: 94827104,
-          artifact_digest_sha256: 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-          sbom_digest_sha256: 'sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4',
-          signed_at: timestamp
-        }
-      : null,
+    cosign_verification: {
+      crypto_verified: cosignVerification.crypto_verified,
+      algorithm: cosignVerification.algorithm,
+      status: cosignVerification.status,
+      reason: cosignVerification.reason,
+      payload_sha256: cosignVerification.payload_sha256
+    },
+    cosign_attestation:
+      isAllowed && cosignVerification.crypto_verified
+        ? {
+            mediaType: 'application/vnd.dev.sigstore.bundle+json;version=0.2',
+            verification_status: 'VERIFIED_KEYLESS_OIDC',
+            algorithm: 'ECDSA-P256-SHA256',
+            oidc_issuer: 'https://token.actions.githubusercontent.com',
+            subject_san:
+              'https://github.com/c2pig/0trust-lab-devsecops-gatekeeper/.github/workflows/deploy.yml@refs/heads/main',
+            rekor_log_index: 94827104,
+            artifact_digest_sha256: 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+            sbom_digest_sha256: 'sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4',
+            payload_sha256:
+              cosignVerification.payload_sha256 ??
+              'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+            signed_at: timestamp
+          }
+        : null,
     storage: 'browser-fallback',
     kv_ttl_seconds: 3600,
     session_id: sessionId,
     timestamp,
     message: isAllowed
-      ? `ALLOW: ${preset.prNumber} passed all scanners, OPA/Rego clauses (4/4), and keyless Cosign OIDC attestation.`
-      : `DENY (403): ${preset.prNumber} blocked by fail-closed OPA/Rego gate (${preset.findings.length} finding(s), ${unmetClauses.length} unmet policy clause(s)).`
+      ? `ALLOW: ${preset.prNumber} passed browser fallback policy and ECDSA P-256 Cosign OIDC attestation.`
+      : `DENY (403): ${preset.prNumber} blocked by fail-closed gate (${violations.length} violation(s), ${unmetClauses.length} unmet clause(s)).`
   };
 }
 
 let edgeApiAvailable: boolean | null = null;
 
+export function resetDevSecOpsEngineStore(): void {
+  edgeApiAvailable = null;
+}
+
 export async function evaluatePrWithEdgeFallback(params: {
   presetId: PrPresetId;
   clauses: PolicyClauses;
   sessionId: string;
+  tamperAttestation?: boolean;
 }): Promise<{ result: EvaluatePrResponse; span: ObservabilitySpan }> {
   const traceparent = createTraceparent();
   const startedAt = performance.now();
+
+  const defaultBundle = getDefaultCosignBundle(params.presetId);
+  const cosignBundle =
+    params.tamperAttestation && defaultBundle
+      ? createTamperedCosignBundle(defaultBundle)
+      : defaultBundle;
 
   const isViteDev = Boolean(
     (import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV
@@ -179,7 +227,8 @@ export async function evaluatePrWithEdgeFallback(params: {
         body: JSON.stringify({
           sessionId: params.sessionId,
           pr_preset: params.presetId,
-          policy_clauses: params.clauses
+          policy_clauses: params.clauses,
+          cosign_bundle: cosignBundle
         })
       });
 
@@ -203,9 +252,12 @@ export async function evaluatePrWithEdgeFallback(params: {
             summary: {
               pr_preset: data.pr_preset,
               decision: data.decision,
-              findings_count: data.findings.length,
+              opa_engine: data.opa_trace.engine,
+              opa_decision_id: data.opa_trace.decision_id,
+              opa_evaluation_ms: data.opa_trace.evaluation_ms,
+              violations_count: data.opa_trace.violations.length,
               unmet_clauses: data.unmet_clauses,
-              cosign_verified: Boolean(data.cosign_attestation)
+              cosign_status: data.cosign_verification.status
             }
           })
         };
@@ -216,7 +268,12 @@ export async function evaluatePrWithEdgeFallback(params: {
     }
   }
 
-  const localResult = evaluatePrLocally(params.presetId, params.clauses, params.sessionId);
+  const localResult = await evaluatePrLocally(
+    params.presetId,
+    params.clauses,
+    params.sessionId,
+    cosignBundle
+  );
   const latencyMs = Math.max(1, Math.round(performance.now() - startedAt));
   return {
     result: localResult,
@@ -231,37 +288,46 @@ export async function evaluatePrWithEdgeFallback(params: {
       summary: {
         pr_preset: localResult.pr_preset,
         decision: localResult.decision,
-        findings_count: localResult.findings.length,
+        opa_engine: localResult.opa_trace.engine,
+        opa_decision_id: localResult.opa_trace.decision_id,
+        opa_evaluation_ms: localResult.opa_trace.evaluation_ms,
+        violations_count: localResult.opa_trace.violations.length,
         unmet_clauses: localResult.unmet_clauses,
-        cosign_verified: Boolean(localResult.cosign_attestation)
+        cosign_status: localResult.cosign_verification.status
       }
     })
   };
 }
 
 export function renderOpaRegoPolicy(clauses: PolicyClauses): string {
-  return `package 0trust.admission
+  return `package zerotrust.admission
 
-import future.keywords.if
+import rego.v1
 
 default allow := false
 
-# 1. Immutable 40-char SHA Action pinning
-require_pinned_sha := ${clauses.require_pinned_sha}
-# 2. Zero hardcoded secrets (Gitleaks)
-block_secrets := ${clauses.block_secrets}
-# 3. Sigstore Cosign OIDC keyless signature
-require_cosign_oidc := ${clauses.require_cosign_oidc}
-# 4. Private IaC ACLs (Checkov)
-block_public_acl := ${clauses.block_public_acl}
+# Active policy_clauses input:
+#   require_pinned_sha  := ${clauses.require_pinned_sha}
+#   block_secrets       := ${clauses.block_secrets}
+#   require_cosign_oidc := ${clauses.require_cosign_oidc}
+#   block_public_acl    := ${clauses.block_public_acl}
+
+violations contains msg if {
+  some action in input.github_actions
+  not regex.match(\`^[0-9a-f]{40}$\`, action.ref)
+  msg := sprintf("[GH_ACTIONS_LINT] OPA-PINNED-SHA-001: %s@%s", [action.uses, action.ref])
+}
+
+violations contains msg if {
+  input.policy_clauses.require_cosign_oidc == true
+  not input.cosign.crypto_verified
+  msg := "[COSIGN_OIDC] COSIGN-SIG-001: Invalid ECDSA P-256 signature"
+}
 
 allow if {
-  require_pinned_sha
-  block_secrets
-  require_cosign_oidc
-  block_public_acl
-  count(input.scanner_findings) == 0
-  input.cosign.verified_oidc == true
+  count(violations) == 0
+  count(unmet_clauses) == 0
+  input.cosign.crypto_verified == true
 }`;
 }
 

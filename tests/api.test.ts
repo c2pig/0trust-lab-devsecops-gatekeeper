@@ -8,6 +8,11 @@ import {
   PrPresetId
 } from '../src/contracts/devsecopsContract.ts';
 
+import {
+  createTamperedCosignBundle,
+  getDefaultCosignBundle
+} from '../src/engine/attestationCrypto.ts';
+
 const ALL_HARDENED_CLAUSES: PolicyClauses = {
   require_pinned_sha: true,
   block_secrets: true,
@@ -30,7 +35,7 @@ function buildEvaluateRequest(
 }
 
 describe('Lab 4 API — /api/devsecops-gatekeeper/evaluate-pr', () => {
-  it('enforces 4-clause OPA/Rego truth table: any single disabled clause returns 403 DENY, all 4 enabled returns 200 ALLOW', async () => {
+  it('enforces 4-clause OPA/Rego truth table via real OPA WASM: any single disabled clause returns 403 DENY, all 4 enabled returns 200 ALLOW', async () => {
     const kv = new MemoryKvAdapter({ labSlug: 'devsecops-gatekeeper' });
     const clauseKeys: Array<keyof PolicyClauses> = [
       'require_pinned_sha',
@@ -57,10 +62,22 @@ describe('Lab 4 API — /api/devsecops-gatekeeper/evaluate-pr', () => {
         decision: string;
         unmet_clauses: string[];
         cosign_attestation: unknown;
-        opa_trace: { allow: boolean };
+        opa_trace: {
+          allow: boolean;
+          engine: string;
+          decision_id: string;
+          evaluation_ms: number;
+          query: string;
+          violations: string[];
+        };
       };
       assert.equal(data.decision, 'DENY');
       assert.equal(data.opa_trace.allow, false);
+      assert.equal(data.opa_trace.engine, 'live-opa');
+      assert.ok(data.opa_trace.decision_id.startsWith('opa-'));
+      assert.ok(data.opa_trace.evaluation_ms > 0);
+      assert.equal(data.opa_trace.query, 'data.zerotrust.admission.result');
+      assert.ok(data.opa_trace.violations.some((v) => v.includes(disabledClause)));
       assert.equal(data.cosign_attestation, null);
       assert.deepEqual(data.unmet_clauses, [disabledClause]);
     }
@@ -76,13 +93,53 @@ describe('Lab 4 API — /api/devsecops-gatekeeper/evaluate-pr', () => {
     const allowData = (await allowRes.json()) as {
       decision: string;
       unmet_clauses: string[];
-      cosign_attestation: { verification_status: string } | null;
-      opa_trace: { allow: boolean };
+      cosign_verification: { crypto_verified: boolean; algorithm: string; status: string };
+      cosign_attestation: { verification_status: string; payload_sha256: string } | null;
+      opa_trace: { allow: boolean; engine: string; violations: string[] };
     };
     assert.equal(allowData.decision, 'ALLOW');
     assert.equal(allowData.opa_trace.allow, true);
+    assert.equal(allowData.opa_trace.engine, 'live-opa');
+    assert.deepEqual(allowData.opa_trace.violations, []);
     assert.deepEqual(allowData.unmet_clauses, []);
+    assert.equal(allowData.cosign_verification.crypto_verified, true);
+    assert.equal(allowData.cosign_verification.algorithm, 'ECDSA-P256-SHA256');
     assert.equal(allowData.cosign_attestation?.verification_status, 'VERIFIED_KEYLESS_OIDC');
+    assert.ok(allowData.cosign_attestation?.payload_sha256.startsWith('sha256:'));
+  });
+
+  it('rejects tampered ECDSA P-256 SLSA provenance bundle on CLEAN_PR with 403 DENY', async () => {
+    const kv = new MemoryKvAdapter({ labSlug: 'devsecops-gatekeeper' });
+    const validBundle = getDefaultCosignBundle('CLEAN_PR');
+    assert.ok(validBundle);
+    const tamperedBundle = createTamperedCosignBundle(validBundle);
+
+    const res = await onRequestPost({
+      request: buildEvaluateRequest(
+        {
+          pr_preset: 'CLEAN_PR',
+          policy_clauses: ALL_HARDENED_CLAUSES,
+          cosign_bundle: tamperedBundle
+        },
+        'tampered-ecdsa-session'
+      ),
+      env: { STATE_KV: kv, ENVIRONMENT: 'test' }
+    });
+
+    assert.equal(res.status, 403);
+    const data = (await res.json()) as {
+      decision: string;
+      cosign_verification: { crypto_verified: boolean; status: string };
+      cosign_attestation: unknown;
+      opa_trace: { allow: boolean; engine: string; violations: string[] };
+    };
+    assert.equal(data.decision, 'DENY');
+    assert.equal(data.opa_trace.allow, false);
+    assert.equal(data.opa_trace.engine, 'live-opa');
+    assert.equal(data.cosign_verification.crypto_verified, false);
+    assert.equal(data.cosign_verification.status, 'SIGNATURE_INVALID');
+    assert.equal(data.cosign_attestation, null);
+    assert.ok(data.opa_trace.violations.some((v) => v.includes('COSIGN-SIG-001')));
   });
 
   it('maintains edge fallback parity between evaluatePrLocally and /evaluate-pr across all presets', async () => {
@@ -96,7 +153,7 @@ describe('Lab 4 API — /api/devsecops-gatekeeper/evaluate-pr', () => {
     ];
 
     for (const preset of presets) {
-      const local = evaluatePrLocally(preset, ALL_HARDENED_CLAUSES, 'parity-session');
+      const local = await evaluatePrLocally(preset, ALL_HARDENED_CLAUSES, 'parity-session');
       const res = await onRequestPost({
         request: buildEvaluateRequest(
           { pr_preset: preset, policy_clauses: ALL_HARDENED_CLAUSES },
@@ -110,14 +167,19 @@ describe('Lab 4 API — /api/devsecops-gatekeeper/evaluate-pr', () => {
         decision: string;
         http_status: number;
         unmet_clauses: string[];
-        opa_trace: { allow: boolean };
+        opa_trace: { allow: boolean; engine: string; violations: string[] };
         findings: Array<{ id: string }>;
       };
       assert.equal(api.decision, local.decision);
       assert.equal(api.http_status, local.http_status);
       assert.deepEqual(api.unmet_clauses, local.unmet_clauses);
       assert.equal(api.opa_trace.allow, local.opa_trace.allow);
+      assert.equal(api.opa_trace.engine, 'live-opa');
+      assert.equal(local.opa_trace.engine, 'browser-fallback');
       assert.equal(api.findings.length, local.findings.length);
+      if (preset !== 'CLEAN_PR') {
+        assert.ok(api.opa_trace.violations.length > 0);
+      }
     }
   });
 

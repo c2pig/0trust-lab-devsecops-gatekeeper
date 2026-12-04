@@ -288,12 +288,22 @@ export const PR_PRESETS: Record<PrPresetId, PrPresetDefinition> = {
 export interface CosignAttestationRecord {
   mediaType: 'application/vnd.dev.sigstore.bundle+json;version=0.2';
   verification_status: 'VERIFIED_KEYLESS_OIDC';
+  algorithm: 'ECDSA-P256-SHA256';
   oidc_issuer: 'https://token.actions.githubusercontent.com';
   subject_san: 'https://github.com/c2pig/0trust-lab-devsecops-gatekeeper/.github/workflows/deploy.yml@refs/heads/main';
   rekor_log_index: number;
   artifact_digest_sha256: string;
   sbom_digest_sha256: string;
+  payload_sha256: string;
   signed_at: string;
+}
+
+export interface CosignCryptoVerification {
+  crypto_verified: boolean;
+  algorithm: 'ECDSA-P256-SHA256';
+  status: 'VERIFIED_KEYLESS_OIDC' | 'SIGNATURE_INVALID' | 'UNSIGNED';
+  reason: string;
+  payload_sha256: string | null;
 }
 
 export interface EvaluatePrResponse {
@@ -311,12 +321,18 @@ export interface EvaluatePrResponse {
     components: PrPresetDefinition['sbomComponents'];
   };
   opa_trace: {
-    package: '0trust.admission';
-    entrypoint: 'data.0trust.admission.allow';
+    package: 'zerotrust.admission';
+    entrypoint: 'data.zerotrust.admission.result';
+    query: string;
+    decision_id: string;
+    evaluation_ms: number;
+    engine: 'live-opa' | 'browser-fallback';
     allow: boolean;
+    violations: string[];
     deny_reasons: string[];
     evaluated_at: string;
   };
+  cosign_verification: CosignCryptoVerification;
   cosign_attestation: CosignAttestationRecord | null;
   storage: 'cloudflare-kv' | 'browser-fallback' | 'ephemeral-edge';
   kv_ttl_seconds: number;

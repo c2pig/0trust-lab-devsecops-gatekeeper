@@ -11,6 +11,11 @@ import {
   PolicyClauses
 } from '../src/contracts/devsecopsContract.ts';
 
+import {
+  createTamperedCosignBundle,
+  getDefaultCosignBundle
+} from '../src/engine/attestationCrypto.ts';
+
 const ALL_HARDENED_CLAUSES: PolicyClauses = {
   require_pinned_sha: true,
   block_secrets: true,
@@ -19,14 +24,29 @@ const ALL_HARDENED_CLAUSES: PolicyClauses = {
 };
 
 describe('Lab 4 Engine — devsecopsEngine', () => {
-  it('evaluatePrLocally enforces all 4 OPA/Rego clauses and blocks poisoned presets', () => {
-    const cleanAllowed = evaluatePrLocally('CLEAN_PR', ALL_HARDENED_CLAUSES, 'eng-sess-1');
+  it('evaluatePrLocally enforces all 4 OPA/Rego clauses, blocks poisoned presets, and verifies ECDSA P-256 signatures', async () => {
+    const cleanAllowed = await evaluatePrLocally('CLEAN_PR', ALL_HARDENED_CLAUSES, 'eng-sess-1');
     assert.equal(cleanAllowed.decision, 'ALLOW');
     assert.equal(cleanAllowed.http_status, 200);
     assert.deepEqual(cleanAllowed.unmet_clauses, []);
+    assert.equal(cleanAllowed.cosign_verification.crypto_verified, true);
     assert.ok(cleanAllowed.cosign_attestation);
 
-    const poisonedDenied = evaluatePrLocally('TYPOSQUAT_DEP', ALL_HARDENED_CLAUSES, 'eng-sess-1');
+    const validBundle = getDefaultCosignBundle('CLEAN_PR');
+    assert.ok(validBundle);
+    const tamperedDenied = await evaluatePrLocally(
+      'CLEAN_PR',
+      ALL_HARDENED_CLAUSES,
+      'eng-sess-1',
+      createTamperedCosignBundle(validBundle)
+    );
+    assert.equal(tamperedDenied.decision, 'DENY');
+    assert.equal(tamperedDenied.http_status, 403);
+    assert.equal(tamperedDenied.cosign_verification.crypto_verified, false);
+    assert.equal(tamperedDenied.cosign_verification.status, 'SIGNATURE_INVALID');
+    assert.equal(tamperedDenied.cosign_attestation, null);
+
+    const poisonedDenied = await evaluatePrLocally('TYPOSQUAT_DEP', ALL_HARDENED_CLAUSES, 'eng-sess-1');
     assert.equal(poisonedDenied.decision, 'DENY');
     assert.equal(poisonedDenied.http_status, 403);
     assert.equal(poisonedDenied.cosign_attestation, null);
@@ -39,7 +59,7 @@ describe('Lab 4 Engine — devsecopsEngine', () => {
       'block_public_acl'
     ];
     for (const key of clauseKeys) {
-      const res = evaluatePrLocally(
+      const res = await evaluatePrLocally(
         'CLEAN_PR',
         { ...ALL_HARDENED_CLAUSES, [key]: false },
         'eng-sess-1'
@@ -51,20 +71,21 @@ describe('Lab 4 Engine — devsecopsEngine', () => {
 
   it('renderOpaRegoPolicy reflects toggled clauses accurately', () => {
     const permissive = renderOpaRegoPolicy(INITIAL_PERMISSIVE_CLAUSES);
+    assert.ok(permissive.includes('package zerotrust.admission'));
     assert.ok(permissive.includes('require_cosign_oidc := false'));
-    assert.ok(permissive.includes('block_public_acl := false'));
+    assert.ok(permissive.includes('block_public_acl    := false'));
 
     const hardened = renderOpaRegoPolicy(ALL_HARDENED_CLAUSES);
-    assert.ok(hardened.includes('require_pinned_sha := true'));
-    assert.ok(hardened.includes('block_secrets := true'));
+    assert.ok(hardened.includes('require_pinned_sha  := true'));
+    assert.ok(hardened.includes('block_secrets       := true'));
     assert.ok(hardened.includes('require_cosign_oidc := true'));
-    assert.ok(hardened.includes('block_public_acl := true'));
+    assert.ok(hardened.includes('block_public_acl    := true'));
   });
 
-  it('exportAttestationReport produces deterministic JSON metadata and verdict', () => {
+  it('exportAttestationReport produces deterministic JSON metadata and verdict', async () => {
     const state = createInitialLabState('eng-export-sess');
     state.policy_clauses = { ...ALL_HARDENED_CLAUSES };
-    state.last_evaluation = evaluatePrLocally('CLEAN_PR', ALL_HARDENED_CLAUSES, 'eng-export-sess');
+    state.last_evaluation = await evaluatePrLocally('CLEAN_PR', ALL_HARDENED_CLAUSES, 'eng-export-sess');
     state.deployed_attested = true;
 
     const parsed = JSON.parse(exportAttestationReport(state)) as {

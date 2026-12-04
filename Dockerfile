@@ -9,6 +9,7 @@ COPY tsconfig.server.json ./
 COPY server ./server
 COPY functions ./functions
 COPY src ./src
+COPY policies ./policies
 RUN npm run build:server
 
 # Stage 2: Minimal production runtime (~85 MB, non-root)
@@ -22,6 +23,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
 COPY --from=builder --chown=node:node /app/dist-server ./dist-server
+COPY --from=builder --chown=node:node /app/policies ./policies
 
 USER node
 EXPOSE 8080
