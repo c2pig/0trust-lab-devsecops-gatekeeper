@@ -4,12 +4,42 @@ import { LayoutGrid, X } from 'lucide-react';
 export interface LabBriefModalProps {
   open: boolean;
   onClose: () => void;
+  userName?: string | null;
 }
 
 type BriefTab = 'scenarios' | 'objective' | 'architecture';
 
-export function LabBriefModal({ open, onClose }: LabBriefModalProps): React.ReactElement | null {
+function useCampusUserName(open: boolean, propUserName?: string | null): string | null {
+  const [fetchedName, setFetchedName] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || propUserName !== undefined) return;
+    let cancelled = false;
+    fetch('/api/campus/me', { credentials: 'include', cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as { authenticated?: boolean; name?: string | null };
+      })
+      .then((data) => {
+        if (!cancelled && data?.authenticated && typeof data.name === 'string' && data.name.trim()) {
+          setFetchedName(data.name.trim());
+        }
+      })
+      .catch(() => {
+        // Ignore when running locally or unauthenticated
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, propUserName]);
+
+  return propUserName !== undefined ? propUserName : fetchedName;
+}
+
+export function LabBriefModal({ open, onClose, userName }: LabBriefModalProps): React.ReactElement | null {
   const [activeTab, setActiveTab] = useState<BriefTab>('scenarios');
+  const resolvedUserName = useCampusUserName(open, userName);
+  const defenderName = resolvedUserName || 'You';
 
   useEffect(() => {
     if (!open) return;
@@ -197,7 +227,7 @@ export function LabBriefModal({ open, onClose }: LabBriefModalProps): React.Reac
                     SEAT 2 · APPSEC GATEKEEPER
                   </div>
                   <div style={{ fontSize: '15px', fontWeight: 700, marginTop: '4px' }}>
-                    Sora Takahashi
+                    {defenderName}
                   </div>
                   <p style={{ fontSize: '13px', color: 'var(--text-secondary)', margin: '6px 0 0' }}>
                     Enforces the 4 fail-closed OPA/Rego admission clauses (<code className="mono">require_pinned_sha</code>, <code className="mono">block_secrets</code>, <code className="mono">require_cosign_oidc</code>, <code className="mono">block_public_acl</code>) and verifies cryptographic SLSA provenance.
