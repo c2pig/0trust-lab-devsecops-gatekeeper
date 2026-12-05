@@ -14,6 +14,7 @@ export interface DevSecOpsSeatDescriptor {
   roleLabel: string;
   appLabel: string;
   avatarInitials: string;
+  isAssignedSecurityRole?: boolean;
   badge: DevSecOpsSeatBadge | null;
 }
 
@@ -71,6 +72,7 @@ export function buildDevSecOpsSeats(params: {
       roleLabel: 'AppSec Gatekeeper',
       appLabel: 'Policy Gate & Release Approval',
       avatarInitials: 'ST',
+      isAssignedSecurityRole: true,
       badge: appSecNeedsAction
         ? {
             text: `${enabledClauseCount}/4 Rules`,
