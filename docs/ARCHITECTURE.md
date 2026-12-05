@@ -54,3 +54,5 @@ flowchart LR
   - **Layer 3 (`tests/engine.test.ts`, `tests/selectors.test.ts`)**: Pure engine (`src/engine/devsecopsEngine.ts`) and DOM-free UI selectors (`src/engine/devsecopsSelectors.ts`) tested with `tsx --test` (`node:test`).
 
 - **Lease-Boundary Lifecycle (`LabLeaseGuard`)**: Synced `src/components/LabLeaseGuard.tsx` with `onLeaseEnded?: () => void` callback invoked on **End Lab** (`handleRelease()`) and lease expiry transitions.
+
+<!-- lab-shell sync: RoleSwitcherBar personalization (Phase 3) -->
