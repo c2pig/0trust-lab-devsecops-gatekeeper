@@ -5,16 +5,22 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
-  id-token: write
+permissions: {}
 
 jobs:
   syft-sbom:
     name: 1. Syft CycloneDX SBOM
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - name: Harden Runner (Egress Audit)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Inspect package.json Dependencies
         run: |
           echo "Scanning package.json for typosquatting & unpinned dependencies..."
@@ -23,8 +29,16 @@ jobs:
   gitleaks:
     name: 2. Gitleaks Secret Scan
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - name: Harden Runner (Egress Audit)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Scan Source for Hardcoded Credentials
         run: |
           echo "Running Gitleaks entropy & pattern check across src/ and functions/..."
@@ -32,8 +46,16 @@ jobs:
   gh-actions-lint:
     name: 3. GitHub Actions SHA Lint
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - name: Harden Runner (Egress Audit)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Verify Workflow Action Pinning
         run: |
           echo "Checking .github/workflows/*.yml action references..."
@@ -42,8 +64,16 @@ jobs:
   checkov-iac:
     name: 4. Checkov IaC Policy
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - name: Harden Runner (Egress Audit)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Inspect Terraform Infrastructure
         run: |
           echo "Checking infra/terraform for public ACLs & least-privilege IAM..."
@@ -53,8 +83,16 @@ jobs:
     name: 5. OPA/Rego + Cosign OIDC Gate
     needs: [syft-sbom, gitleaks, gh-actions-lint, checkov-iac]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - name: Harden Runner (Egress Audit)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Evaluate Fan-In OPA Admission Policy
         run: |
           echo "PASS: All 4 parallel supply-chain scanners (Syft, Gitleaks, Actions Lint, Checkov) passed."
