@@ -8,3 +8,5 @@ dist-server
 *.tfstate.*
 .env
 .env.*
+!.env.example
+
