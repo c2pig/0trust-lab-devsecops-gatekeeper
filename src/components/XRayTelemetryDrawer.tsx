@@ -449,7 +449,7 @@ export const XRayTelemetryDrawer: React.FC<XRayTelemetryDrawerProps> = ({
                         ? 'Live OPA WASM (Edge)'
                         : span.execution_origin === 'cloudflare-edge'
                           ? 'Edge Worker'
-                          : 'Browser Fallback';
+                          : 'Browser WebCrypto';
 
                     return (
                       <button
