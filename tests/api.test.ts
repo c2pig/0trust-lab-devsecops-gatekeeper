@@ -142,6 +142,64 @@ describe('Lab 4 API — /api/devsecops-gatekeeper/evaluate-pr', () => {
     assert.ok(data.opa_trace.violations.some((v) => v.includes('COSIGN-SIG-001')));
   });
 
+  it('rejects forged SLSA bundle signed by an attacker-generated P-256 keypair with 403 DENY', async () => {
+    const kv = new MemoryKvAdapter({ labSlug: 'devsecops-gatekeeper' });
+    const validBundle = getDefaultCosignBundle('CLEAN_PR');
+    assert.ok(validBundle);
+
+    const attackerKeys = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['sign', 'verify']
+    );
+    const attackerPublicJwk = (await crypto.subtle.exportKey(
+      'jwk',
+      attackerKeys.publicKey
+    )) as { kty: string; crv?: string; x?: string; y?: string };
+
+    const evilPayload = validBundle.payload.replace(
+      'https://github.com/c2pig/0trust-lab-devsecops-gatekeeper',
+      'https://github.com/attacker/forged-repo'
+    );
+    const signatureBuf = await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      attackerKeys.privateKey,
+      new TextEncoder().encode(evilPayload)
+    );
+    const signatureB64 = Buffer.from(signatureBuf).toString('base64');
+
+    const res = await onRequestPost({
+      request: buildEvaluateRequest(
+        {
+          pr_preset: 'CLEAN_PR',
+          policy_clauses: ALL_HARDENED_CLAUSES,
+          cosign_bundle: {
+            payload: evilPayload,
+            signature_b64: signatureB64,
+            public_key_jwk: attackerPublicJwk
+          }
+        },
+        'attacker-keypair-session'
+      ),
+      env: { STATE_KV: kv, ENVIRONMENT: 'test' }
+    });
+
+    assert.equal(res.status, 403);
+    const data = (await res.json()) as {
+      decision: string;
+      cosign_verification: { crypto_verified: boolean; status: string; reason: string };
+      cosign_attestation: unknown;
+      opa_trace: { allow: boolean; violations: string[] };
+    };
+    assert.equal(data.decision, 'DENY');
+    assert.equal(data.opa_trace.allow, false);
+    assert.equal(data.cosign_verification.crypto_verified, false);
+    assert.equal(data.cosign_verification.status, 'SIGNATURE_INVALID');
+    assert.match(data.cosign_verification.reason, /Untrusted Sigstore public key/i);
+    assert.equal(data.cosign_attestation, null);
+    assert.ok(data.opa_trace.violations.some((v) => v.includes('COSIGN-SIG-001')));
+  });
+
   it('maintains edge fallback parity between evaluatePrLocally and /evaluate-pr across all presets', async () => {
     const kv = new MemoryKvAdapter({ labSlug: 'devsecops-gatekeeper' });
     const presets: PrPresetId[] = [

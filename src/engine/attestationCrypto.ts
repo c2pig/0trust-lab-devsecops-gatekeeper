@@ -69,15 +69,112 @@ function toHex(buffer: ArrayBuffer): string {
   return Array.from(new Uint8Array(buffer), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+export const TRUSTED_PUBLIC_JWKS: readonly EcJwk[] = [SIGSTORE_DEMO_PUBLIC_JWK];
+
+export const EXPECTED_SLSA_WORKFLOW = {
+  repository: 'https://github.com/c2pig/0trust-lab-devsecops-gatekeeper',
+  ref: 'refs/heads/main',
+  path: '.github/workflows/deploy.yml'
+} as const;
+
+function isTrustedPublicJwk(jwk: EcJwk | null | undefined): boolean {
+  if (!jwk || typeof jwk !== 'object') return false;
+  return TRUSTED_PUBLIC_JWKS.some(
+    (trusted) =>
+      jwk.kty === trusted.kty &&
+      jwk.crv === trusted.crv &&
+      jwk.x === trusted.x &&
+      jwk.y === trusted.y
+  );
+}
+
+function validateSlsaProvenancePayload(rawPayload: string): { valid: boolean; reason?: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawPayload);
+  } catch {
+    return { valid: false, reason: 'SLSA provenance payload is not valid JSON.' };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { valid: false, reason: 'SLSA provenance payload must be a JSON object.' };
+  }
+
+  const stmt = parsed as Record<string, unknown>;
+  if (stmt._type !== 'https://in-toto.io/Statement/v1') {
+    return { valid: false, reason: 'SLSA provenance _type must be https://in-toto.io/Statement/v1.' };
+  }
+
+  if (stmt.predicateType !== 'https://slsa.dev/provenance/v1') {
+    return {
+      valid: false,
+      reason: 'SLSA provenance predicateType must be https://slsa.dev/provenance/v1.'
+    };
+  }
+
+  if (!Array.isArray(stmt.subject) || stmt.subject.length === 0) {
+    return { valid: false, reason: 'SLSA provenance statement must include at least one subject.' };
+  }
+
+  const predicate = stmt.predicate as Record<string, unknown> | undefined;
+  const buildDefinition = predicate?.buildDefinition as Record<string, unknown> | undefined;
+  if (
+    !buildDefinition ||
+    buildDefinition.buildType !== 'https://actions.github.io/buildtypes/workflow/v1'
+  ) {
+    return {
+      valid: false,
+      reason: 'SLSA buildDefinition.buildType must be https://actions.github.io/buildtypes/workflow/v1.'
+    };
+  }
+
+  const externalParams = buildDefinition.externalParameters as Record<string, unknown> | undefined;
+  const workflow = externalParams?.workflow as Record<string, unknown> | undefined;
+  if (
+    !workflow ||
+    workflow.repository !== EXPECTED_SLSA_WORKFLOW.repository ||
+    workflow.ref !== EXPECTED_SLSA_WORKFLOW.ref ||
+    workflow.path !== EXPECTED_SLSA_WORKFLOW.path
+  ) {
+    return {
+      valid: false,
+      reason:
+        'SLSA workflow claims do not match trusted repository, ref (refs/heads/main), or workflow path.'
+    };
+  }
+
+  return { valid: true };
+}
+
 export async function verifyCosignAttestation(
   bundle: CosignBundleInput | null | undefined
 ): Promise<CosignVerificationResult> {
-  if (!bundle || !bundle.payload || !bundle.signature_b64 || !bundle.public_key_jwk) {
+  if (
+    !bundle ||
+    typeof bundle.payload !== 'string' ||
+    !bundle.payload ||
+    typeof bundle.signature_b64 !== 'string' ||
+    !bundle.signature_b64 ||
+    !bundle.public_key_jwk ||
+    typeof bundle.public_key_jwk !== 'object'
+  ) {
     return {
       crypto_verified: false,
       algorithm: 'ECDSA-P256-SHA256',
       status: 'UNSIGNED',
       reason: 'No Sigstore/SLSA ECDSA P-256 attestation bundle attached to PR.',
+      payload_sha256: null,
+      subject_san: null,
+      oidc_issuer: null
+    };
+  }
+
+  if (!isTrustedPublicJwk(bundle.public_key_jwk)) {
+    return {
+      crypto_verified: false,
+      algorithm: 'ECDSA-P256-SHA256',
+      status: 'SIGNATURE_INVALID',
+      reason: 'Untrusted Sigstore public key: JWK does not match pinned CI/OIDC identity.',
       payload_sha256: null,
       subject_san: null,
       oidc_issuer: null
@@ -131,6 +228,19 @@ export async function verifyCosignAttestation(
         algorithm: 'ECDSA-P256-SHA256',
         status: 'SIGNATURE_INVALID',
         reason: 'ECDSA P-256 signature verification failed: provenance payload or signature was tampered.',
+        payload_sha256: payloadSha256,
+        subject_san: null,
+        oidc_issuer: null
+      };
+    }
+
+    const slsaCheck = validateSlsaProvenancePayload(bundle.payload);
+    if (!slsaCheck.valid) {
+      return {
+        crypto_verified: false,
+        algorithm: 'ECDSA-P256-SHA256',
+        status: 'SIGNATURE_INVALID',
+        reason: slsaCheck.reason ?? 'SLSA provenance payload validation failed.',
         payload_sha256: payloadSha256,
         subject_san: null,
         oidc_issuer: null

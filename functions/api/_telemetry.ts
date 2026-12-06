@@ -119,6 +119,15 @@ export interface OtlpLogPayload {
 }
 
 const JWT_PATTERN = /\b(eyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.)([A-Za-z0-9_-]{8,})\b/g;
+const PEM_BLOCK_PATTERN = /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g;
+const BEARER_BASIC_PATTERN = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi;
+const AUTH_KV_PATTERN = /\b(authorization\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?([^\s,;'"}\]]+)/gi;
+const QUERY_SECRET_PATTERN =
+  /\b((?:client_secret|api_key|apikey|access_token|refresh_token|private_key|password|passwd|secret|token)\s*=\s*)([^\s&;'"}\]]+)/gi;
+const JSON_SECRET_PATTERN =
+  /("(?:client_secret|api_key|apikey|access_token|refresh_token|private_key|password|passwd|secret|token)"\s*:\s*")([^"]*)(")/gi;
+const COLON_SECRET_PATTERN =
+  /\b((?:client_secret|api_key|apikey|access_token|refresh_token|private_key|password|passwd|secret|token)\s*:\s*)([^\s,;'"}\]]+)/gi;
 
 export function redactJwtSignatures(input: string): { redacted: string; changed: boolean } {
   let changed = false;
@@ -127,6 +136,38 @@ export function redactJwtSignatures(input: string): { redacted: string; changed:
     return `${prefix}***REDACTED***`;
   });
   return { redacted, changed };
+}
+
+export function redactSensitiveStrings(input: string): { redacted: string; changed: boolean } {
+  let changed = false;
+  const jwtResult = redactJwtSignatures(input);
+  let current = jwtResult.redacted;
+  if (jwtResult.changed) changed = true;
+
+  const replaceWithFlag = (pattern: RegExp, replacement: string): void => {
+    const next = current.replace(pattern, (...args) => {
+      changed = true;
+      return replacement
+        .replace(/\$1/g, String(args[1] ?? ''))
+        .replace(/\$2/g, String(args[2] ?? ''))
+        .replace(/\$3/g, String(args[3] ?? ''));
+    });
+    current = next;
+  };
+
+  replaceWithFlag(PEM_BLOCK_PATTERN, '***REDACTED_PEM***');
+  replaceWithFlag(BEARER_BASIC_PATTERN, '$1 ***REDACTED***');
+  replaceWithFlag(AUTH_KV_PATTERN, '$1***REDACTED***');
+  replaceWithFlag(QUERY_SECRET_PATTERN, '$1***REDACTED***');
+  replaceWithFlag(JSON_SECRET_PATTERN, '$1***REDACTED***$3');
+  replaceWithFlag(COLON_SECRET_PATTERN, '$1***REDACTED***');
+
+  return { redacted: current, changed };
+}
+
+export function sanitizeErrorMessage(input: string | null | undefined): string {
+  if (!input) return '';
+  return redactSensitiveStrings(input).redacted;
 }
 
 export function hasJwtSignature(input: string | null | undefined): boolean {
@@ -193,7 +234,7 @@ export function buildOtlpTracePayload(input: OtlpTraceInput): OtlpTracePayload {
       : undefined;
 
   const sanitizedError = input.errorMessage
-    ? redactJwtSignatures(input.errorMessage).redacted
+    ? sanitizeErrorMessage(input.errorMessage)
     : undefined;
 
   const attributes: OtlpAttribute[] = [
@@ -243,6 +284,10 @@ export function buildOtlpLogPayload(input: OtlpLogInput): OtlpLogPayload {
   const { severityNumber, severityText } = mapStatusToSeverity(input.status);
   const message = `${input.method} ${input.path} -> ${input.status} (${input.latencyMs}ms)`;
 
+  const sanitizedError = input.errorMessage
+    ? sanitizeErrorMessage(input.errorMessage)
+    : undefined;
+
   const buildBody = (redactionApplied: boolean) =>
     JSON.stringify({
       message,
@@ -254,19 +299,18 @@ export function buildOtlpLogPayload(input: OtlpLogInput): OtlpLogPayload {
       redaction_applied: redactionApplied,
       trace_id: input.traceId,
       span_id: input.spanId,
-      ...(input.errorMessage ? { error: input.errorMessage } : {})
+      ...(sanitizedError ? { error: sanitizedError } : {})
     });
 
-  const initialRedaction = redactJwtSignatures(buildBody(input.redactionApplied));
-  const redactionApplied = input.redactionApplied || initialRedaction.changed;
+  const initialRedaction = redactSensitiveStrings(buildBody(input.redactionApplied));
+  const errorWasRedacted =
+    input.errorMessage !== undefined && sanitizedError !== input.errorMessage;
+  const redactionApplied =
+    input.redactionApplied || initialRedaction.changed || errorWasRedacted;
   const finalBody =
     redactionApplied && !input.redactionApplied
-      ? redactJwtSignatures(buildBody(true)).redacted
+      ? redactSensitiveStrings(buildBody(true)).redacted
       : initialRedaction.redacted;
-
-  const sanitizedError = input.errorMessage
-    ? redactJwtSignatures(input.errorMessage).redacted
-    : undefined;
 
   const attributes: OtlpAttribute[] = [
     { key: '0trust.session_id', value: { stringValue: input.sessionId } },
