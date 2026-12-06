@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { LabLeaseGuard } from './shell';
+import { LabLeaseGuard } from '@c2pig/lab-shell';
 import { DevSecOpsGatekeeperPage } from './pages/DevSecOpsGatekeeperPage';
 import { LabBriefModal } from './components/devsecops-gatekeeper/LabBriefModal';
 import { resetDevSecOpsEngineStore } from './engine/devsecopsEngine';

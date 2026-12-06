@@ -58,7 +58,7 @@ function resolvePolicyWasmPath(): string {
     return cwdCandidate;
   } catch {
     const here = dirname(fileURLToPath(import.meta.url));
-    return resolve(here, '../../../policies/gatekeeper.wasm');
+    return resolve(here, '../../policies/gatekeeper.wasm');
   }
 }
 

@@ -6,7 +6,7 @@ import {
   PolicyClauses,
   PrPresetId
 } from '../contracts/devsecopsContract';
-import { ObservabilitySpan } from '../types';
+import type { ObservabilitySpan } from '@c2pig/lab-shell';
 import {
   createTamperedCosignBundle,
   getDefaultCosignBundle,

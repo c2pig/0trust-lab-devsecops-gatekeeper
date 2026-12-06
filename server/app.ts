@@ -1,14 +1,17 @@
-import type { Hono } from 'hono';
+import {
+  createBaseLabApp,
+  verifyRouterSecret,
+  type BaseCloudRunEnv,
+  type StateStore
+} from '@c2pig/lab-runtime';
 import {
   onRequestPost as evaluatePrPost,
   type DevSecOpsEnv
-} from '../functions/api/devsecops-gatekeeper/evaluate-pr';
+} from './routes/evaluate-pr';
 import {
   onRequestGet as pipelineRunsGet,
   type DevSecOpsEnvWithGitHub
-} from '../functions/api/devsecops-gatekeeper/pipeline-runs';
-import type { KVNamespace } from './kvAdapter';
-import { createBaseLabApp, verifyRouterSecret, type BaseCloudRunEnv } from './runtime';
+} from './routes/pipeline-runs';
 
 export { verifyRouterSecret };
 
@@ -16,8 +19,8 @@ export interface CloudRunEnv extends DevSecOpsEnv, DevSecOpsEnvWithGitHub, BaseC
 
 export function createCloudRunApp(options?: {
   env?: CloudRunEnv;
-  kv?: KVNamespace;
-}): Hono {
+  kv?: StateStore;
+}) {
   return createBaseLabApp<CloudRunEnv>({
     labSlug: 'devsecops-gatekeeper',
     env: options?.env,

@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { onRequestPost } from '../functions/api/devsecops-gatekeeper/evaluate-pr.ts';
-import { MemoryKvAdapter } from '../server/kvAdapter.ts';
+import { onRequestPost } from '../server/routes/evaluate-pr.ts';
+import { MemoryKvAdapter } from '@c2pig/lab-runtime';
 import { evaluatePrLocally } from '../src/engine/devsecopsEngine.ts';
 import {
   PolicyClauses,

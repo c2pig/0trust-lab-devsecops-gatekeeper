@@ -25,10 +25,15 @@ import {
   countEnabledClauses,
   getGlobalStatusLabel
 } from '../engine/devsecopsSelectors';
-import { RoleSeatItem, RoleSwitcherBar } from '../components/RoleSwitcherBar';
+import {
+  type ObservabilitySpan,
+  type RoleSeatItem,
+  RoleSwitcherBar,
+  type XRayDecodedProofSection,
+  XRayTelemetryDrawer,
+  useVerifiedUser
+} from '@c2pig/lab-shell';
 import { ScannerDag, type ScannerDagProps } from '../components/ScannerDag';
-import { XRayDecodedProofSection, XRayTelemetryDrawer } from '../components/XRayTelemetryDrawer';
-import { ObservabilitySpan } from '../types';
 
 export interface DevSecOpsGatekeeperPageProps {
   onBack: () => void;
@@ -93,27 +98,7 @@ export function DevSecOpsGatekeeperPage({ onBack, onOpenLabFlow }: DevSecOpsGate
   const [githubRun, setGithubRun] = useState<ScannerDagProps['githubRun']>(null);
   const [refreshingRun, setRefreshingRun] = useState(false);
   const [spans, setSpans] = useState<ObservabilitySpan[]>([]);
-  const [campusUserName, setCampusUserName] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetch('/api/campus/me', { credentials: 'include', cache: 'no-store' })
-      .then(async (res) => {
-        if (!res.ok) return null;
-        return (await res.json()) as { authenticated?: boolean; name?: string | null };
-      })
-      .then((data) => {
-        if (!cancelled && data?.authenticated && typeof data.name === 'string' && data.name.trim()) {
-          setCampusUserName(data.name.trim());
-        }
-      })
-      .catch(() => {
-        // Fail gracefully to null when running locally or unauthenticated
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const { name: verifiedUserName } = useVerifiedUser({ fallbackEndpoint: null });
 
   const tourLaunchedRef = useRef<boolean>(false);
 
@@ -447,7 +432,7 @@ export function DevSecOpsGatekeeperPage({ onBack, onOpenLabFlow }: DevSecOpsGate
               activeSeatId={activeSeat}
               onSelectSeat={setActiveSeat}
               variant="dropdown"
-              currentUserName={campusUserName}
+              currentUserName={verifiedUserName}
               ariaLabel="Switch workspace persona"
             />
 
