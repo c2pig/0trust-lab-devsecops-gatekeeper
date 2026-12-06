@@ -3,7 +3,7 @@ import {
   getDefaultCosignBundle,
   verifyCosignAttestation,
   type CosignBundleInput
-} from '../../../src/engine/attestationCrypto';
+} from '../../src/engine/attestationCrypto';
 
 export interface KVNamespace {
   get(key: string): Promise<string | null>;

@@ -3,10 +3,10 @@ import { describe, it } from 'node:test';
 import {
   buildOtlpLogPayload,
   buildOtlpTracePayload,
+  onRequest,
   redactSensitiveStrings,
   sanitizeErrorMessage
-} from '../functions/api/_telemetry.ts';
-import { onRequest } from '../functions/api/_middleware.ts';
+} from '@c2pig/lab-runtime';
 
 describe('Telemetry & Middleware Sanitization', () => {
   const secretJwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbiJ9.SuperSecretJwtSignature999';
