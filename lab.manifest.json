@@ -6,7 +6,7 @@
   "repo": "c2pig/0trust-lab-devsecops-gatekeeper",
   "routePath": "/devsecops-gatekeeper",
   "apiPrefix": "/api/devsecops-gatekeeper",
-  "standaloneUrl": "https://lab.0trust.dev/devsecops-gatekeeper",
+  "standaloneUrl": "https://old-lab.0trust.dev/devsecops-gatekeeper",
   "localDevPort": 5179,
   "archetype": "C",
   "seats": [
